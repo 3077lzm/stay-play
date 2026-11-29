@@ -646,6 +646,8 @@ select.sel{border:1px solid var(--hair-2);border-radius:9px;padding:6px 8px;font
       <div class="card" id="todayClasses"></div>
 
       <div class="sec"><span class="sec-k">学习目标 · 时长</span><span class="sec-rule"></span><span class="sec-n" id="todayCount">0/0</span></div>
+      <div id="planWarn"></div>
+      <div class="card" id="todayTasks"></div>
       <button class="addtask" id="addTaskBtn"></button>
 
       <div class="sec"><span class="sec-k">今日复盘</span><span class="sec-rule"></span><span class="sec-n" id="journalDate"></span></div>
@@ -2027,10 +2029,104 @@ function openAllCourses(){
     ).join('') + '</div>';
   }
   if(!total) html += '<div class="empty">还没有课程</div>';
-  html += '<div class="acts"><button class="btn ghost" data-act="cancel">关闭</button></div>';
+  html += '<div class="acts" style="justify-content:space-between;flex-wrap:wrap;gap:8px">' +
+    '<div style="display:flex;gap:8px">' +
+      '<button class="btn ghost" data-act="import-classes">导入课表</button>' +
+      '<button class="btn ghost" data-act="export-classes">导出课表</button>' +
+    '</div>' +
+    '<button class="btn primary" data-act="cancel">关闭</button></div>';
   $("#formSheet").innerHTML = html;
   $("#formModal").classList.add("show");
 }
+/* ============================================================
+   课表导入 / 导出
+   ============================================================ */
+function openImportClasses(){
+  $("#formSheet").innerHTML =
+    '<h3>导入课表</h3>' +
+    '<p class="tiny" style="margin-bottom:10px">从教务系统复制课表文字，粘贴到下面，自动解析。<br>格式：每行「星期X 时间 课程名 [周次] [地点]」，星期/时间/课程名之间用空格或制表符分隔即可。</p>' +
+    '<textarea id="impText" rows="9" style="width:100%;border:1px solid var(--hair);border-radius:10px;padding:10px;background:var(--paper);color:var(--ink);font-family:inherit;font-size:12px;line-height:1.6" placeholder="星期一 08:30-10:05 大学英语-1 4,6-18周 HC-302&#10;星期二 14:00-15:35 高等数学A-1 HB-204&#10;……"></textarea>' +
+    '<p class="tiny" id="impHint" style="margin-top:8px"></p>' +
+    '<div class="acts">' +
+      '<button class="btn ghost" data-act="cancel">取消</button>' +
+      '<button class="btn primary" data-act="do-import">解析并导入</button></div>';
+  $("#formModal").classList.add("show");
+}
+function parseWeekday(s){
+  const t = String(s).replace(/\s/g,"");
+  if(/一/.test(t)) return 1; if(/二/.test(t)) return 2; if(/三/.test(t)) return 3;
+  if(/四/.test(t)) return 4; if(/五/.test(t)) return 5; if(/六/.test(t)) return 6;
+  if(/日|天/.test(t)) return 7; return 0;
+}
+function parseImportText(text){
+  const rows = [];
+  text.split(/\r?\n/).forEach(line=>{
+    const l = line.trim();
+    if(!l) return;
+    // 去掉「第N节」之类的噪声
+    const cleaned = l.replace(/第\d+-\d+节|第\d+节/g, " ");
+    const wd = parseWeekday(cleaned.slice(0, 8));
+    if(!wd) return;
+    const rest = cleaned.replace(/星期[一二三四五六日天]/g, " ").trim();
+    // 时间
+    const tm = rest.match(/(\d{1,2}:\d{2})\s*[-–—~至]\s*(\d{1,2}:\d{2})/);
+    if(!tm) return;
+    let after = rest.slice(tm.index + tm[0].length).trim();
+    // 周次
+    let weeks = "";
+    const wk = after.match(/(\d{1,2}(?:[,-]\d{1,2})*)周/);
+    if(wk){ weeks = wk[1]; after = after.replace(wk[0], " "); }
+    // 剩余：课程名 + 地点
+    const parts = after.split(/\s+/).filter(Boolean);
+    const name = (parts[0] || "").replace(/_/g,"");
+    const room = parts.slice(1).join(" ");
+    if(!name) return;
+    rows.push({ wd, t: tm[1] + "–" + tm[2], n: name, weeks, r: room });
+  });
+  return rows;
+}
+function doImportClasses(){
+  const text = ($("#impText").value || "").trim();
+  if(!text){ toast("请先粘贴课表文字"); return; }
+  const rows = parseImportText(text);
+  if(!rows.length){ toast("没解析出课程，检查格式"); return; }
+  const sem = activeSem();
+  if(!sem.classes) sem.classes = {};
+  rows.forEach(r=>{
+    if(!sem.classes[r.wd]) sem.classes[r.wd] = [];
+    const obj = { t:r.t, n:r.n, r:r.r };
+    if(r.weeks) obj.weeks = r.weeks;
+    sem.classes[r.wd].push(obj);
+  });
+  saveSched(); closeForm(); buildWeek(); buildToday();
+  toast("已导入 " + rows.length + " 门课程");
+}
+function exportClasses(){
+  const sem = activeSem();
+  const lines = [];
+  for(let wd=1; wd<=7; wd++){
+    (sem.classes && sem.classes[wd] || []).forEach(c=>{
+      const wk = c.weeks ? (" " + c.weeks + "周") : "";
+      lines.push(["星期"+DAY_S[wd], c.t, c.n + wk, c.r||""].join(" "));
+    });
+  }
+  const txt = lines.join("\n");
+  if(!txt){ toast("还没有课程可导出"); return; }
+  // 复制到剪贴板 + 显示
+  try{
+    navigator.clipboard && navigator.clipboard.writeText(txt);
+    toast("课表已复制，可粘贴到别处保存");
+  }catch(e){
+    toast("复制失败");
+  }
+  // 同时在弹层里显示
+  $("#formSheet").innerHTML =
+    '<h3>导出课表</h3>' +
+    '<p class="tiny">已复制到剪贴板。也可手动全选复制下面文字，粘贴到备忘录保存，之后用「导入课表」一键还原。</p>' +
+    '<textarea rows="12" readonly style="width:100%;border:1px solid var(--hair);border-radius:10px;padding:10px;background:var(--paper);color:var(--ink);font-family:inherit;font-size:12px;line-height:1.6">' + escHTML(txt) + '</textarea>' +
+    '<div class="acts"><button class="btn primary" data-act="cancel">完成</button></div>';
+}
+
 function openClassForm(wd, idx){
   editEntry = { type:"class", wd:wd, idx:idx };
   const c = (idx == null) ? {t:"",n:"",r:"",elec:false} : (classesFor(wd)[idx] || {});
@@ -3307,6 +3403,9 @@ document.addEventListener("DOMContentLoaded", ()=>{
     }
     else if(act === "add-course-save") addCourseSave();
     else if(act === "save-date") saveDateForm();
+    else if(act === "import-classes") openImportClasses();
+    else if(act === "do-import") doImportClasses();
+    else if(act === "export-classes") exportClasses();
   });
   $("#formModal").addEventListener("click", e=>{
     if(e.target.id === "formModal") closeForm();
